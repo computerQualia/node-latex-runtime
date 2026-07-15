@@ -1,0 +1,49 @@
+name: Native release gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      tectonic_url:
+        description: HTTPS URL of the Linux x64 Tectonic release candidate
+        required: true
+        type: string
+      tectonic_sha256:
+        description: Expected SHA-256 of the release candidate
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tectonic_url:
+        required: true
+        type: string
+      tectonic_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64-compilation:
+    runs-on: ubuntu-latest
+    env:
+      TECTONIC_URL: ${{ inputs.tectonic_url }}
+      TECTONIC_SHA256: ${{ inputs.tectonic_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Download and verify candidate
+        run: |
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 3 --output /tmp/tectonic "$TECTONIC_URL"
+          echo "$TECTONIC_SHA256  /tmp/tectonic" | sha256sum --check --strict
+          chmod 0755 /tmp/tectonic
+      - name: Compile a real document on Linux
+        env:
+          NODE_LATEX_RUNTIME_TECTONIC_PATH: /tmp/tectonic
+        run: npm run smoke:native
+      - name: Verify package contents
+        run: npm pack --dry-run

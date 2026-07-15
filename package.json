@@ -1,0 +1,46 @@
+{
+  "name": "node-latex-runtime",
+  "version": "0.1.0",
+  "description": "A bounded LaTeX-to-PDF runtime for Node.js, powered by Tectonic",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md",
+    "DESIGN.md",
+    "NATIVE_ARTIFACTS.md",
+    "ROADMAP.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && npm run verify:artifacts && node --test",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify:artifacts": "node scripts/verify-artifacts.mjs",
+    "smoke:native": "npm run build && node scripts/smoke-native.mjs",
+    "prepack": "npm test"
+  },
+  "keywords": [
+    "latex",
+    "pdf",
+    "tectonic",
+    "document-generation",
+    "nodejs"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
