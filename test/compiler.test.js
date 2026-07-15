@@ -1,50 +1,52 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import process from "node:process";
 import test, { after } from "node:test";
 import { compile, compileFile, CompileError, resolveBinary } from "../dist/index.js";
 
 const fixtureDir = await mkdtemp(join(tmpdir(), "node-latex-runtime-test-"));
-const fakeTectonic = join(fixtureDir, "tectonic");
-const fakeSource = String.raw`#!/usr/bin/env node
+const fakeTectonic = process.execPath;
+
+function fakeDocument(mode, output = mode) {
+  return String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
-const input = args[0];
+const input = path.basename(process.argv[1]);
 const outdirIndex = args.indexOf("--outdir");
 const outdir = args[outdirIndex + 1];
-const source = fs.readFileSync(path.join(process.cwd(), input), "utf8");
-if (source.includes("SLEEP")) setTimeout(() => {}, 10_000);
-else if (source.includes("FAIL")) {
+const mode = ${JSON.stringify(mode)};
+if (mode === "SLEEP") setTimeout(() => {}, 10_000);
+else if (mode === "FAIL") {
   process.stderr.write("! Undefined control sequence.\nl.7 \\badcommand\n");
   process.exitCode = 1;
-} else if (source.includes("PANIC")) {
+} else if (mode === "PANIC") {
   process.stderr.write("thread 'main' panicked at /build/tectonic/src/main.rs:42:5:\nevent loop thread panicked\n");
   process.exitCode = 101;
-} else if (source.includes("NO_OUTPUT")) {
+} else if (mode === "NO_OUTPUT") {
   process.exitCode = 0;
-} else if (source.includes("LOUD")) {
+} else if (mode === "LOUD") {
   process.stderr.write("x".repeat(64 * 1024));
   setTimeout(() => {}, 10_000);
 } else {
-  if (source.includes("CHECK_FLAGS")) {
+  if (mode === "CHECK_FLAGS") {
     if (!args.includes("--only-cached") || !args.includes("--untrusted") || !args.includes("--bundle")) process.exit(9);
     if (!fs.existsSync(path.join(process.cwd(), "assets", "data.txt"))) process.exit(10);
   }
   const stem = path.parse(input).name;
-  fs.writeFileSync(path.join(outdir, stem + ".pdf"), "%PDF-1.7\n" + source);
+  fs.writeFileSync(path.join(outdir, stem + ".pdf"), "%PDF-1.7\n" + ${JSON.stringify(output)});
 }
 `;
-await writeFile(fakeTectonic, fakeSource);
-await chmod(fakeTectonic, 0o755);
+}
 
 after(async () => {
   await rm(fixtureDir, { recursive: true, force: true });
 });
 
 test("compiles source and passes secure/cache/bundle options", async () => {
-  const pdf = await compile("CHECK_FLAGS", {
+  const pdf = await compile(fakeDocument("CHECK_FLAGS"), {
     binaryPath: fakeTectonic,
     outputName: "report.pdf",
     offline: true,
@@ -56,14 +58,14 @@ test("compiles source and passes secure/cache/bundle options", async () => {
 
 test("compileFile reads the primary source", async () => {
   const input = join(fixtureDir, "input.tex");
-  await writeFile(input, "from file");
+  await writeFile(input, fakeDocument("SUCCESS", "from file"));
   const pdf = await compileFile(input, { binaryPath: fakeTectonic });
   assert.match(pdf.toString(), /from file/);
 });
 
 test("returns a structured diagnostic for compiler failures", async () => {
   await assert.rejects(
-    compile("FAIL", { binaryPath: fakeTectonic }),
+    compile(fakeDocument("FAIL"), { binaryPath: fakeTectonic }),
     (error) => {
       assert.ok(error instanceof CompileError);
       assert.equal(error.code, "COMPILATION_FAILED");
@@ -77,7 +79,7 @@ test("returns a structured diagnostic for compiler failures", async () => {
 
 test("preserves a useful diagnostic for native compiler panics", async () => {
   await assert.rejects(
-    compile("PANIC", { binaryPath: fakeTectonic }),
+    compile(fakeDocument("PANIC"), { binaryPath: fakeTectonic }),
     (error) => {
       assert.ok(error instanceof CompileError);
       assert.equal(error.code, "COMPILATION_FAILED");
@@ -90,7 +92,7 @@ test("preserves a useful diagnostic for native compiler panics", async () => {
 
 test("terminates compilation at the timeout", async () => {
   await assert.rejects(
-    compile("SLEEP", { binaryPath: fakeTectonic, timeout: 50 }),
+    compile(fakeDocument("SLEEP"), { binaryPath: fakeTectonic, timeout: 50 }),
     (error) => error instanceof CompileError && error.code === "TIMEOUT",
   );
 });
@@ -99,14 +101,14 @@ test("supports AbortSignal", async () => {
   const controller = new AbortController();
   setTimeout(() => controller.abort("cancelled"), 25);
   await assert.rejects(
-    compile("SLEEP", { binaryPath: fakeTectonic, signal: controller.signal }),
+    compile(fakeDocument("SLEEP"), { binaryPath: fakeTectonic, signal: controller.signal }),
     (error) => error instanceof CompileError && error.code === "ABORTED",
   );
 });
 
 test("limits captured compiler output", async () => {
   await assert.rejects(
-    compile("LOUD", { binaryPath: fakeTectonic, maxLogBytes: 1024 }),
+    compile(fakeDocument("LOUD"), { binaryPath: fakeTectonic, maxLogBytes: 1024 }),
     (error) => error instanceof CompileError && error.code === "OUTPUT_LIMIT",
   );
 });
@@ -128,7 +130,7 @@ test("rejects path traversal before compilation", async () => {
 
 test("rejects a successful process that produces no PDF", async () => {
   await assert.rejects(
-    compile("NO_OUTPUT", { binaryPath: fakeTectonic }),
+    compile(fakeDocument("NO_OUTPUT"), { binaryPath: fakeTectonic }),
     (error) => error instanceof CompileError && error.code === "COMPILATION_FAILED",
   );
 });
@@ -153,6 +155,6 @@ test("resolves the canonical Tectonic environment variable", async () => {
 
 test("does not leave the source in its cache directory", async () => {
   const cacheDir = join(fixtureDir, "cache");
-  await compile("private source", { binaryPath: fakeTectonic, customCacheDir: cacheDir });
+  await compile(fakeDocument("SUCCESS", "private source"), { binaryPath: fakeTectonic, customCacheDir: cacheDir });
   assert.deepEqual(await readdir(cacheDir), []);
 });
